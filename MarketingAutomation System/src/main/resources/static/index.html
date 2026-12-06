@@ -7,9 +7,11 @@
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
+  <div id="authContainer" style="display:none;"></div>
+
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
-  <div class="layout">
+  <div class="layout" id="appLayout" style="display:none;">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-brand"><span>&#9889;</span> MarketAuto</div>
       <nav class="sidebar-nav">
@@ -25,6 +27,9 @@
         <a href="#tracking" data-page="tracking">
           <span class="icon">&#9201;</span> Email Tracking
         </a>
+        <a href="#profile" data-page="profile">
+          <span class="icon">&#9881;</span> Profile
+        </a>
       </nav>
     </aside>
 
@@ -38,6 +43,11 @@
           </h1>
         </div>
         <div class="header-right">
+          <button type="button" class="header-user-pill" id="headerProfileBtn" title="View Profile">
+            <span class="user-avatar">&#128100;</span>
+            <span class="header-user-email" id="headerUserEmail"></span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="logoutBtn">Logout</button>
           <div class="api-status">
             <span class="status-dot" id="statusDot"></span>
             <span id="statusLabel">Checking...</span>
@@ -49,14 +59,16 @@
     </div>
   </div>
 
-  <script src="js/utils.js?v=3"></script>
-  <script src="js/api.js?v=5"></script>
+  <script src="js/utils.js?v=4"></script>
+  <script src="js/api.js?v=7"></script>
+  <script src="js/auth.js?v=2"></script>
+  <script src="js/profile.js?v=2"></script>
   <script src="js/dashboard.js?v=3"></script>
   <script src="js/buyers.js?v=4"></script>
   <script src="js/buyer-search.js?v=4"></script>
   <script src="js/campaigns.js?v=6"></script>
   <script src="js/tracking.js?v=4"></script>
-  <script src="js/app.js?v=4"></script>
+  <script src="js/app.js?v=6"></script>
   <script>App.init();</script>
 </body>
 </html>

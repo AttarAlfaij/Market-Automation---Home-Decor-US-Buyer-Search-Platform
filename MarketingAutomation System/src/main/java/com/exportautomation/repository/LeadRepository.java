@@ -3,23 +3,19 @@ package com.exportautomation.repository;
 import com.exportautomation.entity.Lead;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface LeadRepository extends JpaRepository<Lead, Long> {
 
-    List<Lead> findAllByOrderByCreatedAtDesc();
+    List<Lead> findByUserIdOrderByCreatedAtDesc(Long userId);
 
-    List<Lead> findByLeadStatusIgnoreCaseOrderByCreatedAtDesc(String leadStatus);
+    Optional<Lead> findByIdAndUserId(Long id, Long userId);
 
-    @Query("SELECT COUNT(l) FROM Lead l")
-    long countAllLeads();
-
-    @Query("SELECT l FROM Lead l WHERE " +
-           "LOWER(l.buyerName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
-           "LOWER(l.companyName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
-           "LOWER(l.email) LIKE LOWER(CONCAT('%', :keyword, '%'))")
-    List<Lead> searchByKeyword(String keyword);
+    @Query("SELECT COUNT(l) FROM Lead l WHERE l.userId = :userId")
+    long countAllLeadsByUserId(@Param("userId") Long userId);
 }

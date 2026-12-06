@@ -5,6 +5,8 @@ import com.exportautomation.dto.UpdateBuyerRequest;
 import com.exportautomation.entity.Buyer;
 import com.exportautomation.repository.BuyerRepository;
 import com.exportautomation.repository.CampaignRecipientExclusionRepository;
+import com.exportautomation.security.CurrentUserService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -16,6 +18,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 /**
@@ -32,8 +35,16 @@ class BuyerServiceLocationTest {
     @Mock
     private CampaignRecipientExclusionRepository exclusionRepository;
 
+    @Mock
+    private CurrentUserService currentUserService;
+
     @InjectMocks
     private BuyerService buyerService;
+
+    @BeforeEach
+    void setUpUser() {
+        lenient().when(currentUserService.getCurrentUserId()).thenReturn(1L);
+    }
 
     private static CreateBuyerRequest base() {
         CreateBuyerRequest request = new CreateBuyerRequest();
@@ -58,19 +69,20 @@ class BuyerServiceLocationTest {
     private static Buyer existingBuyer() {
         Buyer buyer = new Buyer();
         buyer.setId(5L);
+        buyer.setUserId(1L);
         buyer.setCity("Austin");
         buyer.setState("Texas");
         return buyer;
     }
 
     private void stubCreate() {
-        when(buyerRepository.existsByEmailIgnoreCase("john@globalimports.com")).thenReturn(false);
+        when(buyerRepository.existsByEmailIgnoreCaseAndUserId("john@globalimports.com", 1L)).thenReturn(false);
         when(buyerRepository.save(any(Buyer.class))).thenAnswer(inv -> inv.getArgument(0));
     }
 
     private void stubUpdate() {
         when(buyerRepository.findById(5L)).thenReturn(Optional.of(existingBuyer()));
-        when(buyerRepository.existsByEmailIgnoreCaseAndIdNot("john@globalimports.com", 5L)).thenReturn(false);
+        when(buyerRepository.existsByEmailIgnoreCaseAndIdNotAndUserId("john@globalimports.com", 5L, 1L)).thenReturn(false);
         when(buyerRepository.save(any(Buyer.class))).thenAnswer(inv -> inv.getArgument(0));
     }
 

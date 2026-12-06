@@ -12,27 +12,16 @@ import java.util.List;
 @Repository
 public interface CampaignResponseRepository extends JpaRepository<CampaignResponse, Long> {
 
-    long countByBuyerIdAndCampaignId(Long buyerId, Long campaignId);
+    List<CampaignResponse> findByUserIdOrderByResponseDateDesc(Long userId);
 
-    boolean existsByBuyerIdAndCampaignIdAndResponseDate(Long buyerId, Long campaignId, LocalDateTime responseDate);
+    boolean existsByUserIdAndMessageId(Long userId, String messageId);
 
-    boolean existsByBuyerIdAndCampaignIdAndEmailAndResponseDateBetween(
-            Long buyerId, Long campaignId, String email, LocalDateTime start, LocalDateTime end);
+    boolean existsByUserIdAndBuyerIdAndCampaignIdAndEmailAndResponseDateBetween(
+            Long userId, Long buyerId, Long campaignId, String email, LocalDateTime start, LocalDateTime end);
 
-    List<CampaignResponse> findByBuyerIdOrderByResponseDateDesc(Long buyerId);
+    @Query("SELECT COUNT(cr) FROM CampaignResponse cr WHERE cr.userId = :userId")
+    long countAllResponsesByUserId(@Param("userId") Long userId);
 
-    List<CampaignResponse> findByCampaignIdOrderByResponseDateDesc(Long campaignId);
-
-    List<CampaignResponse> findAllByOrderByResponseDateDesc();
-
-    boolean existsByMessageId(String messageId);
-
-    @Query("SELECT COUNT(cr) FROM CampaignResponse cr")
-    long countAllResponses();
-
-    @Query("SELECT COUNT(cr) FROM CampaignResponse cr WHERE cr.responseType IS NULL OR LOWER(cr.responseType) <> 'auto_reply'")
-    long countGenuineResponses();
-
-    @Query("SELECT cr.email FROM CampaignResponse cr WHERE cr.email IS NOT NULL")
-    List<String> findAllResponseEmails();
+    @Query("SELECT COUNT(cr) FROM CampaignResponse cr WHERE cr.userId = :userId AND (cr.responseType IS NULL OR LOWER(cr.responseType) <> 'auto_reply')")
+    long countGenuineResponsesByUserId(@Param("userId") Long userId);
 }

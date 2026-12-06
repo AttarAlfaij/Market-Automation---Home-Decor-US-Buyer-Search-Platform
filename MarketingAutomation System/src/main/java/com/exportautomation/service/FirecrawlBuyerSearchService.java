@@ -2,7 +2,9 @@ package com.exportautomation.service;
 
 import com.exportautomation.config.FirecrawlConfig;
 import com.exportautomation.dto.BuyerSearchResult;
+import com.exportautomation.exception.CredentialValidationException;
 import com.exportautomation.repository.BuyerRepository;
+import com.exportautomation.security.CurrentUserService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -3139,8 +3141,11 @@ public class FirecrawlBuyerSearchService {
     @Autowired
     private BuyerRepository buyerRepository;
 
-    @Autowired
+    @Autowired(required = false)
     private FirecrawlConfig firecrawlConfig;
+
+    @Autowired
+    private CurrentUserService currentUserService;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -3158,9 +3163,10 @@ public class FirecrawlBuyerSearchService {
             }
         }
 
-        String apiKey = firecrawlConfig.getApiKey();
+        Long userId = currentUserService.getCurrentUserId();
+        String apiKey = currentUserService.getDecryptedFirecrawlApiKey(userId);
         if (apiKey == null || apiKey.isBlank()) {
-            throw new RuntimeException("Firecrawl API key is not configured. Set the FIRECRAWL_API_KEY environment variable.");
+            throw new CredentialValidationException("Firecrawl API key is not configured for your account. Please update it in Profile Settings.");
         }
 
         // Requested country (USA / Canada). Country-wide searches append the
@@ -3454,7 +3460,7 @@ public class FirecrawlBuyerSearchService {
         }
         logger.info("========================================");
 
-        Set<String> knownDatabaseWebsites = loadNormalizedDatabaseWebsites();
+        Set<String> knownDatabaseWebsites = loadNormalizedDatabaseWebsites(userId);
         logger.info("Loaded {} existing website(s) from database to exclude", knownDatabaseWebsites.size());
 
         // Websites already returned for any product/location - never returned twice.
@@ -3969,7 +3975,7 @@ public class FirecrawlBuyerSearchService {
         // web-buyer email flow.
         int socialCalls = 0;
         if (verifiedBuyers.size() < limit && !products.isEmpty() && !budget.exhausted()) {
-            Set<String> existingSocialWebsites = loadExistingSocialWebsites();
+            Set<String> existingSocialWebsites = loadExistingSocialWebsites(userId);
             Set<String> socialSeen = new HashSet<>();
             int callsBeforeSocial = budget.used();
             List<BuyerSearchResult> socialBuyers = runSocialSearch(
@@ -9848,10 +9854,10 @@ public class FirecrawlBuyerSearchService {
         }
     }
 
-    private Set<String> loadExistingSocialWebsites() {
+    private Set<String> loadExistingSocialWebsites(Long userId) {
         Set<String> normalized = new HashSet<>();
         try {
-            Set<String> stored = buyerRepository.findSocialWebsiteValues();
+            Set<String> stored = buyerRepository.findSocialWebsiteValuesByUserId(userId);
             if (stored != null) {
                 for (String website : stored) {
                     String n = normalizeSocialUrl(website);
@@ -9870,10 +9876,10 @@ public class FirecrawlBuyerSearchService {
     // Firecrawl execution
     // ------------------------------------------------------------------
 
-    private Set<String> loadNormalizedDatabaseWebsites() {
+    private Set<String> loadNormalizedDatabaseWebsites(Long userId) {
         Set<String> normalized = new HashSet<>();
         try {
-            Set<String> stored = buyerRepository.findAllWebsiteValues();
+            Set<String> stored = buyerRepository.findWebsiteValuesByUserId(userId);
             if (stored != null) {
                 for (String website : stored) {
                     String n = normalizeWebsite(website);
@@ -10070,6 +10076,14 @@ public class FirecrawlBuyerSearchService {
                         serverWaitMs >= 0 ? " (server-provided Retry-After)" : "");
                 sleepQuietly(backoffMs);
                 continue;
+            }
+
+            if (responseStatus.isSameCodeAs(HttpStatus.UNAUTHORIZED)
+                    || responseStatus.isSameCodeAs(HttpStatus.FORBIDDEN)) {
+                logger.error("Firecrawl authentication error HTTP {} for query '{}' ", responseStatus, query);
+                throw new CredentialValidationException(
+                        "Your Firecrawl API key was rejected (HTTP " + responseStatus.value()
+                                + "). Please update your Firecrawl API key in Profile Settings.");
             }
 
             if (responseStatus.isError()) {

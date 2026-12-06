@@ -13,20 +13,21 @@ import java.util.List;
 @Repository
 public interface CampaignRecipientExclusionRepository extends JpaRepository<CampaignRecipientExclusion, Long> {
 
-    boolean existsByCampaignIdAndBuyerId(Long campaignId, Long buyerId);
+    boolean existsByCampaignIdAndBuyerIdAndUserId(Long campaignId, Long buyerId, Long userId);
 
-    @Query("SELECT e.buyerId FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId")
-    List<Long> findBuyerIdsByCampaignId(@Param("campaignId") Long campaignId);
+    @Query("SELECT e.buyerId FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId AND e.userId = :userId")
+    List<Long> findBuyerIdsByCampaignIdAndUserId(@Param("campaignId") Long campaignId, @Param("userId") Long userId);
 
-    @Query("SELECT e.buyerId FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId AND e.buyerId IN :buyerIds")
-    List<Long> findBuyerIdsByCampaignIdAndBuyerIdIn(@Param("campaignId") Long campaignId,
-                                                    @Param("buyerIds") Collection<Long> buyerIds);
-
-    @Modifying
-    @Query("DELETE FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId")
-    void deleteByCampaignId(@Param("campaignId") Long campaignId);
+    @Query("SELECT e.buyerId FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId AND e.userId = :userId AND e.buyerId IN :buyerIds")
+    List<Long> findBuyerIdsByCampaignIdAndUserIdAndBuyerIdIn(@Param("campaignId") Long campaignId,
+                                                             @Param("userId") Long userId,
+                                                             @Param("buyerIds") Collection<Long> buyerIds);
 
     @Modifying
-    @Query("DELETE FROM CampaignRecipientExclusion e WHERE e.buyerId = :buyerId")
-    void deleteByBuyerId(@Param("buyerId") Long buyerId);
+    @Query("DELETE FROM CampaignRecipientExclusion e WHERE e.campaignId = :campaignId AND e.userId = :userId")
+    void deleteByCampaignIdAndUserId(@Param("campaignId") Long campaignId, @Param("userId") Long userId);
+
+    @Modifying
+    @Query("DELETE FROM CampaignRecipientExclusion e WHERE e.buyerId = :buyerId AND e.userId = :userId")
+    void deleteByBuyerIdAndUserId(@Param("buyerId") Long buyerId, @Param("userId") Long userId);
 }

@@ -5,10 +5,12 @@ import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.CampaignRecipientExclusionRepository;
 import com.exportautomation.repository.CampaignRepository;
 import com.exportautomation.repository.EmailLogRepository;
+import com.exportautomation.security.CurrentUserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -34,26 +36,36 @@ public class CampaignService {
     @Autowired
     private CampaignRecipientExclusionRepository exclusionRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
     @Value("${campaign.upload.dir:uploads/campaign-attachments}")
     private String uploadDir;
 
     public List<Campaign> getAllCampaigns() {
-        return campaignRepository.findAll();
+        return campaignRepository.findByUserId(currentUserService.getCurrentUserId());
     }
 
     public Campaign getCampaignById(Long id) {
-        return campaignRepository.findById(id)
+        Long userId = currentUserService.getCurrentUserId();
+        Campaign campaign = campaignRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + id));
+        if (!userId.equals(campaign.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to access this campaign");
+        }
+        return campaign;
     }
 
     public Campaign createCampaign(Campaign campaign, MultipartFile file) throws IOException {
+        Long userId = currentUserService.getCurrentUserId();
+        campaign.setUserId(userId);
         if (file != null && !file.isEmpty()) {
             String savedPath = saveFile(file);
             campaign.setAttachmentName(file.getOriginalFilename());
             campaign.setAttachmentPath(savedPath);
         }
         Campaign saved = campaignRepository.save(campaign);
-        logger.info("Campaign created with id: {}", saved.getId());
+        logger.info("Campaign created with id: {} for userId: {}", saved.getId(), userId);
         return saved;
     }
 
@@ -101,9 +113,10 @@ public class CampaignService {
 
     @Transactional
     public void deleteCampaign(Long id) {
+        Long userId = currentUserService.getCurrentUserId();
         Campaign existing = getCampaignById(id);
-        emailLogRepository.deleteByCampaignId(id);
-        exclusionRepository.deleteByCampaignId(id);
+        emailLogRepository.deleteByCampaignIdAndUserId(id, userId);
+        exclusionRepository.deleteByCampaignIdAndUserId(id, userId);
         deleteExistingFile(existing.getAttachmentPath());
         campaignRepository.deleteById(id);
         logger.info("Campaign deleted with id: {}", id);

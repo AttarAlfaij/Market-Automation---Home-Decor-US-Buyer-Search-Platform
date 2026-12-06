@@ -1,6 +1,8 @@
 package com.exportautomation.service;
 
 import com.exportautomation.repository.EmailLogRepository;
+import com.exportautomation.security.CurrentUserService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -33,8 +36,16 @@ class EmailServiceEmailSummaryTest {
     @Mock
     private EmailLogRepository emailLogRepository;
 
+    @Mock
+    private CurrentUserService currentUserService;
+
     @InjectMocks
     private EmailService emailService;
+
+    @BeforeEach
+    void setUpUser() {
+        lenient().when(currentUserService.getCurrentUserId()).thenReturn(1L);
+    }
 
     private static EmailLogRepository.StatusCountRow row(String status, long count) {
         return new EmailLogRepository.StatusCountRow() {
@@ -53,7 +64,7 @@ class EmailServiceEmailSummaryTest {
     @Test
     @SuppressWarnings("unchecked")
     void allTimeSummaryAggregatesStatusCountsAndPercentages() {
-        when(emailLogRepository.countGroupedByStatus())
+        when(emailLogRepository.countGroupedByStatusByUserId(1L))
                 .thenReturn(List.of(row("SENT", 8), row("FAILED", 2)));
 
         Map<String, Object> summary = emailService.getEmailSummary(null, null);
@@ -73,21 +84,21 @@ class EmailServiceEmailSummaryTest {
         assertEquals(2L, counts.get(1).get("count"));
         assertEquals(20L, counts.get(1).get("percentage"));
 
-        verify(emailLogRepository).countGroupedByStatus();
+        verify(emailLogRepository).countGroupedByStatusByUserId(1L);
     }
 
     @Test
     void dateRangeUsesInclusiveDayBoundaries() {
         LocalDate start = LocalDate.of(2026, 1, 1);
         LocalDate end = LocalDate.of(2026, 1, 31);
-        when(emailLogRepository.countGroupedByStatusBetween(any(), any()))
+        when(emailLogRepository.countGroupedByStatusBetweenAndUserId(eq(1L), any(), any()))
                 .thenReturn(List.of(row("SENT", 5)));
 
         Map<String, Object> summary = emailService.getEmailSummary(start, end);
 
         ArgumentCaptor<LocalDateTime> fromCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
         ArgumentCaptor<LocalDateTime> toCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(emailLogRepository).countGroupedByStatusBetween(fromCaptor.capture(), toCaptor.capture());
+        verify(emailLogRepository).countGroupedByStatusBetweenAndUserId(eq(1L), fromCaptor.capture(), toCaptor.capture());
 
         assertEquals(LocalDateTime.of(2026, 1, 1, 0, 0), fromCaptor.getValue());
         // The end day is inclusive: the query must run up to the start of Feb 1.
@@ -99,7 +110,7 @@ class EmailServiceEmailSummaryTest {
 
     @Test
     void blankOrNullStatusIsReportedAsUnknown() {
-        when(emailLogRepository.countGroupedByStatus()).thenReturn(List.of(row(null, 3)));
+        when(emailLogRepository.countGroupedByStatusByUserId(1L)).thenReturn(List.of(row(null, 3)));
 
         Map<String, Object> summary = emailService.getEmailSummary(null, null);
 
@@ -112,7 +123,7 @@ class EmailServiceEmailSummaryTest {
 
     @Test
     void summaryWithoutEmailsReturnsZeroTotal() {
-        when(emailLogRepository.countGroupedByStatus()).thenReturn(List.of());
+        when(emailLogRepository.countGroupedByStatusByUserId(1L)).thenReturn(List.of());
 
         Map<String, Object> summary = emailService.getEmailSummary(null, null);
 
@@ -141,7 +152,7 @@ class EmailServiceEmailSummaryTest {
     @Test
     @SuppressWarnings("unchecked")
     void statusesAreNormalisedToUpperCase() {
-        when(emailLogRepository.countGroupedByStatus())
+        when(emailLogRepository.countGroupedByStatusByUserId(1L))
                 .thenReturn(List.of(row("sent", 4), row("FAILED", 1)));
 
         Map<String, Object> summary = emailService.getEmailSummary(null, null);

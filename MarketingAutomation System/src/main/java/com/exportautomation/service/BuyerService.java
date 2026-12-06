@@ -8,7 +8,9 @@ import com.exportautomation.exception.DuplicateResourceException;
 import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.BuyerRepository;
 import com.exportautomation.repository.CampaignRecipientExclusionRepository;
+import com.exportautomation.security.CurrentUserService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -35,33 +37,44 @@ public class BuyerService {
     @Autowired
     private CampaignRecipientExclusionRepository exclusionRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
     public List<Buyer> getAllBuyers() {
-        return buyerRepository.findAll();
+        return buyerRepository.findByUserId(currentUserService.getCurrentUserId());
     }
 
     public Buyer getBuyerById(Long id) {
-        return buyerRepository.findById(id)
+        Long userId = currentUserService.getCurrentUserId();
+        Buyer buyer = buyerRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + id));
+        if (!userId.equals(buyer.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to access this buyer");
+        }
+        return buyer;
     }
 
     @Transactional
     public Buyer createBuyer(CreateBuyerRequest request) {
+        Long userId = currentUserService.getCurrentUserId();
         String normalizedEmail = normalizeEmail(request.getEmail());
         validateEmailFormat(normalizedEmail);
         validateRequiredFields(request.getBuyerName(), request.getCompanyName(),
                 normalizedEmail, request.getCountry(), request.getProductName());
 
-        if (buyerRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+        if (buyerRepository.existsByEmailIgnoreCaseAndUserId(normalizedEmail, userId)) {
             throw new DuplicateResourceException("A buyer with this email already exists: " + normalizedEmail);
         }
 
         Buyer buyer = mapCreateRequestToEntity(request);
+        buyer.setUserId(userId);
         buyer.setEmail(normalizedEmail);
         return buyerRepository.save(buyer);
     }
 
     @Transactional
     public Buyer updateBuyer(Long id, UpdateBuyerRequest request) {
+        Long userId = currentUserService.getCurrentUserId();
         Buyer existing = getBuyerById(id);
 
         String normalizedEmail = normalizeEmail(request.getEmail());
@@ -69,7 +82,7 @@ public class BuyerService {
         validateRequiredFields(request.getBuyerName(), request.getCompanyName(),
                 normalizedEmail, request.getCountry(), request.getProductName());
 
-        if (buyerRepository.existsByEmailIgnoreCaseAndIdNot(normalizedEmail, id)) {
+        if (buyerRepository.existsByEmailIgnoreCaseAndIdNotAndUserId(normalizedEmail, id, userId)) {
             throw new DuplicateResourceException("Another buyer already uses this email: " + normalizedEmail);
         }
 
@@ -98,41 +111,43 @@ public class BuyerService {
 
     @Transactional
     public void deleteBuyer(Long id) {
+        Long userId = currentUserService.getCurrentUserId();
         Buyer existing = getBuyerById(id);
-        exclusionRepository.deleteByBuyerId(id);
+        exclusionRepository.deleteByBuyerIdAndUserId(id, userId);
         buyerRepository.delete(existing);
     }
 
     public List<Buyer> searchBuyers(String keyword) {
-        return buyerRepository.searchByKeyword(keyword);
+        return buyerRepository.searchByKeywordAndUserId(currentUserService.getCurrentUserId(), keyword);
     }
 
     public List<Buyer> getBuyersByCountry(String country) {
-        return buyerRepository.findByCountryIgnoreCase(country);
+        return buyerRepository.findByUserIdAndCountryIgnoreCase(currentUserService.getCurrentUserId(), country);
     }
 
     public List<Buyer> getBuyersByClassification(String classification) {
-        return buyerRepository.findByClassificationIgnoreCase(classification);
+        return buyerRepository.findByUserIdAndClassificationIgnoreCase(currentUserService.getCurrentUserId(), classification);
     }
 
     public List<Buyer> getBuyersByStatus(String status) {
-        return buyerRepository.findByEmailStatusIgnoreCase(status);
+        return buyerRepository.findByUserIdAndEmailStatusIgnoreCase(currentUserService.getCurrentUserId(), status);
     }
 
     public List<Buyer> getBuyersBySourcePlatform(String sourcePlatform) {
-        return buyerRepository.findBySourcePlatformIgnoreCase(sourcePlatform);
+        return buyerRepository.findByUserIdAndSourcePlatformIgnoreCase(currentUserService.getCurrentUserId(), sourcePlatform);
     }
 
     public List<Buyer> getBuyersByBusinessType(String businessType) {
-        return buyerRepository.findByBusinessTypeIgnoreCase(businessType);
+        return buyerRepository.findByUserIdAndBusinessTypeIgnoreCase(currentUserService.getCurrentUserId(), businessType);
     }
 
     public List<Buyer> getBuyersByProductName(String productName) {
-        return buyerRepository.findByProductNameIgnoreCase(productName);
+        return buyerRepository.findByUserIdAndProductNameIgnoreCase(currentUserService.getCurrentUserId(), productName);
     }
 
     @Transactional
     public CsvImportResult importCsv(MultipartFile file) {
+        Long userId = currentUserService.getCurrentUserId();
         CsvImportResult result = new CsvImportResult();
 
         if (file == null || file.isEmpty()) {
@@ -183,7 +198,7 @@ public class BuyerService {
                 continue;
             }
 
-            if (buyerRepository.existsByEmailIgnoreCase(email)) {
+            if (buyerRepository.existsByEmailIgnoreCaseAndUserId(email, userId)) {
                 result.setDuplicates(result.getDuplicates() + 1);
                 result.addRejectedRow(rowNum, email, "Duplicate email already exists in database");
                 continue;
@@ -196,6 +211,7 @@ public class BuyerService {
             }
 
             Buyer buyer = new Buyer();
+            buyer.setUserId(userId);
             buyer.setBuyerName(buyerName);
             buyer.setCompanyName(companyName);
             buyer.setEmail(email);

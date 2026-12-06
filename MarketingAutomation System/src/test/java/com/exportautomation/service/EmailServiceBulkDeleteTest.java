@@ -7,6 +7,8 @@ import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.BuyerRepository;
 import com.exportautomation.repository.CampaignRecipientExclusionRepository;
 import com.exportautomation.repository.CampaignRepository;
+import com.exportautomation.security.CurrentUserService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -46,18 +49,28 @@ class EmailServiceBulkDeleteTest {
     @Mock
     private CampaignRecipientExclusionRepository exclusionRepository;
 
+    @Mock
+    private CurrentUserService currentUserService;
+
     @InjectMocks
     private EmailService emailService;
+
+    @BeforeEach
+    void setUpUser() {
+        lenient().when(currentUserService.getCurrentUserId()).thenReturn(1L);
+    }
 
     private static Campaign campaign(long id) {
         Campaign c = new Campaign();
         c.setId(id);
+        c.setUserId(1L);
         return c;
     }
 
     private static Buyer buyer(long id) {
         Buyer b = new Buyer();
         b.setId(id);
+        b.setUserId(1L);
         return b;
     }
 
@@ -76,7 +89,7 @@ class EmailServiceBulkDeleteTest {
     void bulkDeleteRemovesOnlySelectedBuyersFromCampaign() {
         stubCampaign(1L);
         stubBuyers(1L, 2L, 3L);
-        when(exclusionRepository.findBuyerIdsByCampaignIdAndBuyerIdIn(eq(1L), any()))
+        when(exclusionRepository.findBuyerIdsByCampaignIdAndUserIdAndBuyerIdIn(eq(1L), eq(1L), any()))
                 .thenReturn(List.of(3L));
 
         ArgumentCaptor<List<CampaignRecipientExclusion>> captor = ArgumentCaptor.forClass((Class) List.class);
@@ -98,15 +111,15 @@ class EmailServiceBulkDeleteTest {
         verify(buyerRepository, never()).delete(any(Buyer.class));
         verify(campaignRepository, never()).delete(any(Campaign.class));
         verify(campaignRepository, never()).deleteById(anyLong());
-        verify(exclusionRepository, never()).deleteByBuyerId(anyLong());
-        verify(exclusionRepository, never()).deleteByCampaignId(anyLong());
+        verify(exclusionRepository, never()).deleteByBuyerIdAndUserId(anyLong(), anyLong());
+        verify(exclusionRepository, never()).deleteByCampaignIdAndUserId(anyLong(), anyLong());
     }
 
     @Test
     void bulkDeleteDeduplicatesSelectedBuyerIds() {
         stubCampaign(1L);
         stubBuyers(1L, 2L);
-        when(exclusionRepository.findBuyerIdsByCampaignIdAndBuyerIdIn(eq(1L), any()))
+        when(exclusionRepository.findBuyerIdsByCampaignIdAndUserIdAndBuyerIdIn(eq(1L), eq(1L), any()))
                 .thenReturn(List.of());
         when(exclusionRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -120,7 +133,7 @@ class EmailServiceBulkDeleteTest {
     void bulkDeleteSkipsBuyersAlreadyExcluded() {
         stubCampaign(1L);
         stubBuyers(1L, 2L);
-        when(exclusionRepository.findBuyerIdsByCampaignIdAndBuyerIdIn(eq(1L), any()))
+        when(exclusionRepository.findBuyerIdsByCampaignIdAndUserIdAndBuyerIdIn(eq(1L), eq(1L), any()))
                 .thenReturn(List.of(1L, 2L));
 
         Map<String, Object> result = emailService.removeRecipientsFromCampaign(1L, List.of(1L, 2L));

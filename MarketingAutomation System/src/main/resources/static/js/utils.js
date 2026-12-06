@@ -12,12 +12,12 @@ function badge(value) {
   if (v === "HOT") cls = "badge-hot";
   else if (v === "WARM") cls = "badge-warm";
   else if (v === "COLD") cls = "badge-cold";
-  else if (v === "SENT" || v === "CONTACTED") cls = "badge-sent";
+  else if (v === "SENT" || v === "CONTACTED" || v === "CONFIGURED" || v === "ACTIVE") cls = "badge-sent";
   else if (v === "PENDING") cls = "badge-pending";
   else if (v === "HIGH") cls = "badge-high";
-  else if (v === "MEDIUM") cls = "badge-medium";
+  else if (v === "MEDIUM" || v === "DEMO ACCOUNT") cls = "badge-medium";
   else if (v === "LOW") cls = "badge-low";
-  else if (v === "FAILED") cls = "badge-failed";
+  else if (v === "FAILED" || v === "NOT SET" || v === "MISSING") cls = "badge-failed";
   else if (v === "SKIPPED") cls = "badge-skipped";
   else if (v === "NEW") cls = "badge-new";
   else if (v === "NOT_CONTACTED") cls = "badge-new";

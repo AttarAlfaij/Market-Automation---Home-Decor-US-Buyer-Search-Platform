@@ -13,44 +13,34 @@ import java.util.List;
 @Repository
 public interface EmailLogRepository extends JpaRepository<EmailLog, Long> {
 
-    boolean existsByBuyerIdAndCampaignIdAndStatus(Long buyerId, Long campaignId, String status);
+    boolean existsByBuyerIdAndCampaignIdAndStatusAndUserId(Long buyerId, Long campaignId, String status, Long userId);
 
-    boolean existsByBuyerIdAndStatus(Long buyerId, String status);
+    boolean existsByBuyerIdAndStatusAndUserId(Long buyerId, String status, Long userId);
 
-    @Query("SELECT COUNT(e) FROM EmailLog e WHERE e.campaignId = :campaignId AND e.status = 'SENT'")
-    long countSentByCampaignId(@Param("campaignId") Long campaignId);
+    @Query("SELECT e FROM EmailLog e WHERE e.userId = :userId AND e.status = 'SENT' AND e.buyerId IS NOT NULL")
+    List<EmailLog> findSentBuyerLogsByUserId(@Param("userId") Long userId);
 
-    @Query("SELECT COUNT(e) FROM EmailLog e WHERE e.campaignId = :campaignId AND e.buyerId = :buyerId AND e.email = :email AND e.status = 'SENT'")
-    long countSentByCampaignBuyerEmail(@Param("campaignId") Long campaignId,
-                                       @Param("buyerId") Long buyerId,
-                                       @Param("email") String email);
+    long countByUserIdAndStatus(Long userId, String status);
 
-    List<EmailLog> findByCampaignIdAndBuyerIdAndStatus(Long campaignId, Long buyerId, String status);
+    @Query("SELECT COUNT(e) FROM EmailLog e WHERE e.userId = :userId AND e.sentAt >= :start AND e.sentAt < :end AND e.status = :status")
+    long countSentAtBetweenAndStatusAndUserId(@Param("userId") Long userId,
+                                              @Param("start") LocalDateTime start,
+                                              @Param("end") LocalDateTime end,
+                                              @Param("status") String status);
 
-    List<EmailLog> findTop20ByBuyerIdOrderBySentAtDesc(Long buyerId);
-
-    @Query("SELECT e FROM EmailLog e WHERE e.messageId IS NOT NULL AND e.status = 'SENT'")
-    List<EmailLog> findSentWithMessageId();
-
-    long countByStatus(String status);
-
-    @Query("SELECT COUNT(e) FROM EmailLog e WHERE e.sentAt >= :start AND e.sentAt < :end AND e.status = :status")
-    long countSentAtBetweenAndStatus(@Param("start") LocalDateTime start,
-                                     @Param("end") LocalDateTime end,
-                                     @Param("status") String status);
-
-    @Query("SELECT e.status AS status, COUNT(e) AS cnt FROM EmailLog e GROUP BY e.status ORDER BY cnt DESC")
-    List<StatusCountRow> countGroupedByStatus();
+    @Query("SELECT e.status AS status, COUNT(e) AS cnt FROM EmailLog e WHERE e.userId = :userId GROUP BY e.status ORDER BY cnt DESC")
+    List<StatusCountRow> countGroupedByStatusByUserId(@Param("userId") Long userId);
 
     @Query("SELECT e.status AS status, COUNT(e) AS cnt FROM EmailLog e "
-           + "WHERE e.sentAt >= :start AND e.sentAt < :end "
+           + "WHERE e.userId = :userId AND e.sentAt >= :start AND e.sentAt < :end "
            + "GROUP BY e.status ORDER BY cnt DESC")
-    List<StatusCountRow> countGroupedByStatusBetween(@Param("start") LocalDateTime start,
-                                                     @Param("end") LocalDateTime end);
+    List<StatusCountRow> countGroupedByStatusBetweenAndUserId(@Param("userId") Long userId,
+                                                              @Param("start") LocalDateTime start,
+                                                              @Param("end") LocalDateTime end);
 
     @Modifying
-    @Query("DELETE FROM EmailLog e WHERE e.campaignId = :campaignId")
-    void deleteByCampaignId(@Param("campaignId") Long campaignId);
+    @Query("DELETE FROM EmailLog e WHERE e.campaignId = :campaignId AND e.userId = :userId")
+    void deleteByCampaignIdAndUserId(@Param("campaignId") Long campaignId, @Param("userId") Long userId);
 
     /** Row of the grouped status-count queries above (status -> number of email logs). */
     interface StatusCountRow {

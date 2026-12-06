@@ -14,7 +14,7 @@ import com.exportautomation.repository.BuyerRepository;
 import com.exportautomation.repository.CampaignRecipientExclusionRepository;
 import com.exportautomation.repository.CampaignRepository;
 import com.exportautomation.repository.EmailLogRepository;
-import jakarta.annotation.PostConstruct;
+import com.exportautomation.security.CurrentUserService;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -49,9 +50,6 @@ public class EmailService {
     private static final Logger logger = LoggerFactory.getLogger(EmailService.class);
 
     @Autowired
-    private JavaMailSender mailSender;
-
-    @Autowired
     private BuyerRepository buyerRepository;
 
     @Autowired
@@ -66,14 +64,14 @@ public class EmailService {
     @Autowired
     private com.exportautomation.repository.CampaignResponseRepository responseRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
+    @Autowired
+    private UserMailSenderFactory userMailSenderFactory;
+
     @Value("${campaign.upload.dir:uploads/campaign-attachments}")
     private String uploadDir;
-
-    @Value("${mail.from:}")
-    private String mailFrom;
-
-    @Value("${spring.mail.username:}")
-    private String smtpUsername;
 
     private final ConcurrentHashMap<Long, Boolean> activeCampaigns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, SendJob> sendJobs = new ConcurrentHashMap<>();
@@ -81,103 +79,26 @@ public class EmailService {
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
 
-    @PostConstruct
-    public void validateSmtpConfiguration() {
-        logger.info("====================================================================");
-        logger.info("SMTP CONFIGURATION VALIDATION");
-        logger.info("====================================================================");
-
-        boolean hasErrors = false;
-
-        // Check that App Password is configured
-        if (smtpUsername == null || smtpUsername.isBlank()) {
-            logger.error("SMTP CONFIG ERROR: spring.mail.username is not set. Set the GMAIL_USERNAME environment variable.");
-            hasErrors = true;
-        } else {
-            logger.info("SMTP username (authenticated account): {}", smtpUsername);
-        }
-
-        String appPassword = System.getenv("GMAIL_APP_PASSWORD");
-        if (appPassword == null || appPassword.isBlank()) {
-            logger.error("SMTP CONFIG ERROR: GMAIL_APP_PASSWORD environment variable is not set. "
-                    + "Generate an App Password at https://myaccount.google.com/apppasswords "
-                    + "and set it as the GMAIL_APP_PASSWORD environment variable.");
-            hasErrors = true;
-        } else {
-            logger.info("SMTP App Password: [configured, {} chars]", appPassword.length());
-        }
-
-        // Validate sender email matches authenticated account
-        String effectiveFrom = (mailFrom != null && !mailFrom.isBlank()) ? mailFrom : smtpUsername;
-        if (effectiveFrom != null && smtpUsername != null
-                && !effectiveFrom.equalsIgnoreCase(smtpUsername)) {
-            logger.error("SMTP CONFIG ERROR: mail.from ('{}') does NOT match spring.mail.username ('{}'). "
-                    + "Gmail requires the sender email to match the authenticated account. "
-                    + "Set the GMAIL_USERNAME environment variable to '{}', or update mail.from to '{}'.",
-                    effectiveFrom, smtpUsername, effectiveFrom, smtpUsername);
-            hasErrors = true;
-        } else {
-            logger.info("Sender email (mail.from): {} — matches authenticated account", effectiveFrom);
-        }
-
-        logger.info("SMTP host: smtp.gmail.com, port: 587, STARTTLS: required, auth: true");
-        logger.info("====================================================================");
-
-        if (!hasErrors) {
-            // Test SMTP connection
-            try {
-                MimeMessage testMessage = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(testMessage);
-                helper.setFrom(effectiveFrom);
-                helper.setTo(smtpUsername);
-                helper.setSubject("SMTP Configuration Test");
-                helper.setText("This is a configuration test email. You can ignore this.");
-                mailSender.send(testMessage);
-                logger.info("SMTP CONNECTION TEST: SUCCESS — sent test email to {}", smtpUsername);
-            } catch (Exception e) {
-                String rootCause = getRootCauseMessage(e);
-                logger.error("SMTP CONNECTION TEST: FAILED — {}", rootCause);
-                logger.error("SMTP CONNECTION TEST: Full exception:", e);
-                logger.error("Common causes for Gmail authentication failure:");
-                logger.error("  1. GMAIL_APP_PASSWORD is incorrect or empty");
-                logger.error("  2. 2-Factor Authentication is not enabled on the Gmail account (required for App Passwords)");
-                logger.error("  3. The App Password was revoked or expired");
-                logger.error("  4. Generate a new App Password at: https://myaccount.google.com/apppasswords");
-            }
-        } else {
-            logger.warn("Skipping SMTP connection test due to configuration errors above.");
-        }
-
-        logger.info("====================================================================");
-    }
-
     public Map<String, Object> sendTestEmail(TestEmailRequest request) {
-        Campaign campaign = campaignRepository.findById(request.getCampaignId())
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + request.getCampaignId()));
+        Long userId = currentUserService.getCurrentUserId();
+        Campaign campaign = getOwnedCampaign(request.getCampaignId(), userId);
 
-        String fromAddress = (mailFrom != null && !mailFrom.isBlank()) ? mailFrom : campaign.getSenderEmail();
-        if (fromAddress == null || fromAddress.isBlank()) {
-            throw new RuntimeException("Configuration error: mail.from property is not set and campaign has no sender email. Set MAIL_FROM environment variable.");
-        }
+        CurrentUserService.SmtpCredentials creds = currentUserService.getDecryptedSmtpCredentials(userId);
+        JavaMailSender userMailSender = userMailSenderFactory.createGmailSender(
+                creds.sendingEmail(), creds.gmailAppPassword());
+        String fromAddress = creds.sendingEmail();
 
         String subject = personalizeText(campaign.getEmailSubject(), request.getBuyerName(), request.getCompanyName());
         String body = personalizeText(campaign.getEmailBody(), request.getBuyerName(), request.getCompanyName());
 
         EmailLog emailLog = new EmailLog();
+        emailLog.setUserId(userId);
         emailLog.setCampaignId(campaign.getId());
         emailLog.setEmail(request.getRecipientEmail());
         emailLog.setSubject(subject);
 
         try {
-            if (smtpUsername != null && !smtpUsername.isBlank()
-                    && fromAddress != null && !fromAddress.equalsIgnoreCase(smtpUsername)) {
-                logger.warn("Test email sender '{}' does not match authenticated Gmail account '{}'. "
-                        + "Gmail may reject this. Overriding sender to '{}'.",
-                        fromAddress, smtpUsername, smtpUsername);
-                fromAddress = smtpUsername;
-            }
-
-            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessage message = userMailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true);
             helper.setFrom(fromAddress);
             helper.setTo(request.getRecipientEmail());
@@ -197,7 +118,7 @@ public class EmailService {
                 }
             }
 
-            mailSender.send(message);
+            userMailSender.send(message);
 
             emailLog.setStatus("SENT");
             emailLog.setSentAt(LocalDateTime.now());
@@ -214,7 +135,7 @@ public class EmailService {
 
         } catch (MessagingException e) {
             String rootCause = getRootCauseMessage(e);
-            logger.error("Failed to send test email to {} — SMTP root cause: {}", request.getRecipientEmail(), rootCause, e);
+            logger.error("Failed to send test email to {} — SMTP root cause: {}", request.getRecipientEmail(), rootCause);
             emailLog.setStatus("FAILED");
             emailLog.setSentAt(LocalDateTime.now());
             emailLog.setErrorMessage("SMTP error: " + rootCause);
@@ -222,7 +143,7 @@ public class EmailService {
             throw new RuntimeException("Failed to send email (SMTP error): " + rootCause, e);
         } catch (Exception e) {
             String rootCause = getRootCauseMessage(e);
-            logger.error("Unexpected error sending test email to {} — root cause: {}", request.getRecipientEmail(), rootCause, e);
+            logger.error("Unexpected error sending test email to {} — root cause: {}", request.getRecipientEmail(), rootCause);
             emailLog.setStatus("FAILED");
             emailLog.setSentAt(LocalDateTime.now());
             emailLog.setErrorMessage("Error: " + rootCause);
@@ -232,24 +153,22 @@ public class EmailService {
     }
 
     public Map<String, Object> sendSingleBuyerEmail(Long buyerId, Long campaignId) {
-        Buyer buyer = buyerRepository.findById(buyerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + buyerId));
-
-        Campaign campaign = campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+        Long userId = currentUserService.getCurrentUserId();
+        Buyer buyer = getOwnedBuyer(buyerId, userId);
+        Campaign campaign = getOwnedCampaign(campaignId, userId);
 
         if (buyer.getEmail() == null || buyer.getEmail().isBlank()) {
             throw new IllegalArgumentException("Buyer id=" + buyerId + " does not have a valid email address.");
         }
 
-        if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatus(buyerId, campaignId, "SENT")) {
+        if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatusAndUserId(buyerId, campaignId, "SENT", userId)) {
             throw new IllegalArgumentException("Buyer id=" + buyerId + " has already been sent campaign " + campaignId + ". Duplicate prevention: skipping.");
         }
 
-        String fromAddress = (mailFrom != null && !mailFrom.isBlank()) ? mailFrom : campaign.getSenderEmail();
-        if (fromAddress == null || fromAddress.isBlank()) {
-            throw new RuntimeException("Configuration error: mail.from property is not set and campaign has no sender email.");
-        }
+        CurrentUserService.SmtpCredentials creds = currentUserService.getDecryptedSmtpCredentials(userId);
+        JavaMailSender userMailSender = userMailSenderFactory.createGmailSender(
+                creds.sendingEmail(), creds.gmailAppPassword());
+        String fromAddress = creds.sendingEmail();
 
         String productName = buyer.getProductName() != null ? buyer.getProductName()
                 : (campaign.getProductName() != null ? campaign.getProductName() : "");
@@ -258,21 +177,14 @@ public class EmailService {
         String body = personalizeText(campaign.getEmailBody(), buyer.getBuyerName(), buyer.getCompanyName(), productName);
 
         EmailLog emailLog = new EmailLog();
+        emailLog.setUserId(userId);
         emailLog.setBuyerId(buyer.getId());
         emailLog.setCampaignId(campaign.getId());
         emailLog.setEmail(buyer.getEmail());
         emailLog.setSubject(subject);
 
         try {
-            if (smtpUsername != null && !smtpUsername.isBlank()
-                    && fromAddress != null && !fromAddress.equalsIgnoreCase(smtpUsername)) {
-                logger.warn("Buyer email sender '{}' does not match authenticated Gmail account '{}'. "
-                        + "Gmail may reject this. Overriding sender to '{}'.",
-                        fromAddress, smtpUsername, smtpUsername);
-                fromAddress = smtpUsername;
-            }
-
-            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessage message = userMailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true);
             helper.setFrom(fromAddress);
             helper.setTo(buyer.getEmail());
@@ -292,7 +204,7 @@ public class EmailService {
                 }
             }
 
-            mailSender.send(message);
+            userMailSender.send(message);
 
             emailLog.setStatus("SENT");
             emailLog.setSentAt(LocalDateTime.now());
@@ -316,7 +228,7 @@ public class EmailService {
 
         } catch (MessagingException e) {
             String rootCause = getRootCauseMessage(e);
-            logger.error("Failed to send email to {} — SMTP root cause: {}", buyer.getEmail(), rootCause, e);
+            logger.error("Failed to send email to {} — SMTP root cause: {}", buyer.getEmail(), rootCause);
             emailLog.setStatus("FAILED");
             emailLog.setSentAt(LocalDateTime.now());
             emailLog.setErrorMessage("SMTP error: " + rootCause);
@@ -324,7 +236,7 @@ public class EmailService {
             throw new RuntimeException("Failed to send email (SMTP error): " + rootCause, e);
         } catch (Exception e) {
             String rootCause = getRootCauseMessage(e);
-            logger.error("Unexpected error sending email to {} — root cause: {}", buyer.getEmail(), rootCause, e);
+            logger.error("Unexpected error sending email to {} — root cause: {}", buyer.getEmail(), rootCause);
             emailLog.setStatus("FAILED");
             emailLog.setSentAt(LocalDateTime.now());
             emailLog.setErrorMessage("Error: " + rootCause);
@@ -387,13 +299,13 @@ public class EmailService {
         }
 
         try {
-            Campaign campaign = campaignRepository.findById(campaignId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+            Long userId = currentUserService.getCurrentUserId();
+            Campaign campaign = getOwnedCampaign(campaignId, userId);
 
-            String fromAddress = (mailFrom != null && !mailFrom.isBlank()) ? mailFrom : campaign.getSenderEmail();
-            if (fromAddress == null || fromAddress.isBlank()) {
-                throw new RuntimeException("Configuration error: mail.from property is not set and campaign has no sender email.");
-            }
+            CurrentUserService.SmtpCredentials creds = currentUserService.getDecryptedSmtpCredentials(userId);
+            JavaMailSender userMailSender = userMailSenderFactory.createGmailSender(
+                    creds.sendingEmail(), creds.gmailAppPassword());
+            String fromAddress = creds.sendingEmail();
 
             BulkCampaignResponse summary = new BulkCampaignResponse();
             summary.setCampaignId(campaign.getId());
@@ -406,8 +318,8 @@ public class EmailService {
             logger.info("[Campaign {}] Delay between emails: {}s", campaignId,
                     (campaign.getDelayBetweenEmails() != null && campaign.getDelayBetweenEmails() > 0) ? campaign.getDelayBetweenEmails() : 5);
 
-            List<Buyer> allBuyers = buyerRepository.findAll();
-            logger.info("[Campaign {}] Total buyers in database: {}", campaignId, allBuyers.size());
+            List<Buyer> allBuyers = buyerRepository.findByUserId(userId);
+            logger.info("[Campaign {}] Total buyers for userId={}: {}", campaignId, userId, allBuyers.size());
 
             List<Buyer> eligibleBuyers = new ArrayList<>();
             for (Buyer b : allBuyers) {
@@ -418,7 +330,7 @@ public class EmailService {
                     logger.info("[Campaign {}] {} reason=NO_EMAIL", campaignId, detail);
                     continue;
                 }
-                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatus(b.getId(), campaignId, "SENT")) {
+                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatusAndUserId(b.getId(), campaignId, "SENT", userId)) {
                     summary.setTotalSkipped(summary.getTotalSkipped() + 1);
                     String detail = "SKIPPED buyerId=" + b.getId() + " " + b.getEmail() + " - already SENT for campaign " + campaignId;
                     summary.getDetails().add(detail);
@@ -446,7 +358,7 @@ public class EmailService {
                 Buyer buyer = eligibleBuyers.get(i);
                 int attemptNumber = i + 1;
 
-                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatus(buyer.getId(), campaignId, "SENT")) {
+                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatusAndUserId(buyer.getId(), campaignId, "SENT", userId)) {
                     summary.setTotalAttempted(summary.getTotalAttempted() - 1);
                     summary.setTotalSkipped(summary.getTotalSkipped() + 1);
                     String detail = "SKIPPED buyerId=" + buyer.getId() + " " + buyer.getEmail() + " - already SENT (re-check before send)";
@@ -467,20 +379,14 @@ public class EmailService {
                         campaignId, attemptNumber, eligibleBuyers.size(), buyer.getId(), buyer.getEmail(), subject);
 
                 EmailLog emailLog = new EmailLog();
+                emailLog.setUserId(userId);
                 emailLog.setBuyerId(buyer.getId());
                 emailLog.setCampaignId(campaign.getId());
                 emailLog.setEmail(buyer.getEmail());
                 emailLog.setSubject(subject);
 
                 try {
-                    if (smtpUsername != null && !smtpUsername.isBlank()
-                            && fromAddress != null && !fromAddress.equalsIgnoreCase(smtpUsername)) {
-                        logger.warn("[Campaign {}] Sender '{}' does not match authenticated Gmail account '{}'. Overriding.",
-                                campaignId, fromAddress, smtpUsername);
-                        fromAddress = smtpUsername;
-                    }
-
-                    MimeMessage message = mailSender.createMimeMessage();
+                    MimeMessage message = userMailSender.createMimeMessage();
                     MimeMessageHelper helper = new MimeMessageHelper(message, true);
                     helper.setFrom(fromAddress);
                     helper.setTo(buyer.getEmail());
@@ -500,7 +406,7 @@ public class EmailService {
                         }
                     }
 
-                    mailSender.send(message);
+                    userMailSender.send(message);
 
                     emailLog.setStatus("SENT");
                     emailLog.setSentAt(LocalDateTime.now());
@@ -559,12 +465,12 @@ public class EmailService {
     // ── Frontend-driven review & send flow ──────────────────────────────────────
 
     public List<CampaignRecipient> getCampaignRecipients(Long campaignId) {
-        Campaign campaign = campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+        Long userId = currentUserService.getCurrentUserId();
+        Campaign campaign = getOwnedCampaign(campaignId, userId);
 
         List<CampaignRecipient> recipients = new ArrayList<>();
-        Set<Long> excludedBuyerIds = new HashSet<>(exclusionRepository.findBuyerIdsByCampaignId(campaign.getId()));
-        for (Buyer b : buyerRepository.findAll()) {
+        Set<Long> excludedBuyerIds = new HashSet<>(exclusionRepository.findBuyerIdsByCampaignIdAndUserId(campaign.getId(), userId));
+        for (Buyer b : buyerRepository.findByUserId(userId)) {
             if (excludedBuyerIds.contains(b.getId())) {
                 continue;
             }
@@ -582,7 +488,7 @@ public class EmailService {
             // campaign, so a status reflects the mail's true state globally
             // instead of only inside the campaign that sent it.
             r.setAlreadySent(b.getEmail() != null && !b.getEmail().isBlank()
-                    && emailLogRepository.existsByBuyerIdAndStatus(b.getId(), "SENT"));
+                    && emailLogRepository.existsByBuyerIdAndStatusAndUserId(b.getId(), "SENT", userId));
             recipients.add(r);
         }
         logger.info("[Campaign {}] Retrieved {} recipients for review", campaignId, recipients.size());
@@ -590,11 +496,9 @@ public class EmailService {
     }
 
     public CampaignRecipient updateRecipientEmail(Long campaignId, Long buyerId, String email) {
-        campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
-
-        Buyer buyer = buyerRepository.findById(buyerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + buyerId));
+        Long userId = currentUserService.getCurrentUserId();
+        getOwnedCampaign(campaignId, userId);
+        Buyer buyer = getOwnedBuyer(buyerId, userId);
 
         if (email == null || email.trim().isEmpty()) {
             throw new IllegalArgumentException("Email is required");
@@ -603,7 +507,7 @@ public class EmailService {
         if (!EMAIL_PATTERN.matcher(normalized).matches()) {
             throw new IllegalArgumentException("Invalid email format: " + normalized);
         }
-        if (buyerRepository.existsByEmailIgnoreCaseAndIdNot(normalized, buyerId)) {
+        if (buyerRepository.existsByEmailIgnoreCaseAndIdNotAndUserId(normalized, buyerId, userId)) {
             throw new IllegalArgumentException("Another buyer already uses this email: " + normalized);
         }
 
@@ -621,20 +525,19 @@ public class EmailService {
         r.setSourceUrl(buyer.getSourceUrl());
         r.setSourcePlatform(buyer.getSourcePlatform());
         r.setEmailStatus(buyer.getEmailStatus());
-        r.setAlreadySent(emailLogRepository.existsByBuyerIdAndCampaignIdAndStatus(buyerId, campaignId, "SENT"));
+        r.setAlreadySent(emailLogRepository.existsByBuyerIdAndCampaignIdAndStatusAndUserId(buyerId, campaignId, "SENT", userId));
         return r;
     }
 
     // Permanently removes a buyer from THIS campaign's recipient list only.
     // The buyer row and its relationships with other campaigns are untouched.
     public void removeRecipientFromCampaign(Long campaignId, Long buyerId) {
-        campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
-        buyerRepository.findById(buyerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + buyerId));
+        Long userId = currentUserService.getCurrentUserId();
+        getOwnedCampaign(campaignId, userId);
+        getOwnedBuyer(buyerId, userId);
 
-        if (!exclusionRepository.existsByCampaignIdAndBuyerId(campaignId, buyerId)) {
-            exclusionRepository.save(new CampaignRecipientExclusion(campaignId, buyerId));
+        if (!exclusionRepository.existsByCampaignIdAndBuyerIdAndUserId(campaignId, buyerId, userId)) {
+            exclusionRepository.save(new CampaignRecipientExclusion(userId, campaignId, buyerId));
         }
         logger.info("[Campaign {}] Buyer id={} permanently removed from this campaign's recipient list",
                 campaignId, buyerId);
@@ -656,27 +559,19 @@ public class EmailService {
             uniqueBuyerIds.add(buyerId);
         }
 
-        campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+        Long userId = currentUserService.getCurrentUserId();
+        getOwnedCampaign(campaignId, userId);
 
-        Set<Long> existingBuyerIds = new HashSet<>();
         for (Long buyerId : uniqueBuyerIds) {
-            if (buyerRepository.findById(buyerId).isPresent()) {
-                existingBuyerIds.add(buyerId);
-            }
-        }
-        for (Long buyerId : uniqueBuyerIds) {
-            if (!existingBuyerIds.contains(buyerId)) {
-                throw new ResourceNotFoundException("Buyer not found with id: " + buyerId);
-            }
+            getOwnedBuyer(buyerId, userId);
         }
 
         Set<Long> alreadyExcluded = new HashSet<>(
-                exclusionRepository.findBuyerIdsByCampaignIdAndBuyerIdIn(campaignId, uniqueBuyerIds));
+                exclusionRepository.findBuyerIdsByCampaignIdAndUserIdAndBuyerIdIn(campaignId, userId, uniqueBuyerIds));
         List<CampaignRecipientExclusion> newExclusions = new ArrayList<>();
         for (Long buyerId : uniqueBuyerIds) {
             if (!alreadyExcluded.contains(buyerId)) {
-                newExclusions.add(new CampaignRecipientExclusion(campaignId, buyerId));
+                newExclusions.add(new CampaignRecipientExclusion(userId, campaignId, buyerId));
             }
         }
         if (!newExclusions.isEmpty()) {
@@ -702,8 +597,11 @@ public class EmailService {
             throw new IllegalArgumentException("No recipients provided. Add at least one recipient before sending.");
         }
 
-        Campaign campaign = campaignRepository.findById(campaignId)
-                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+        Long userId = currentUserService.getCurrentUserId();
+        Campaign campaign = getOwnedCampaign(campaignId, userId);
+        CurrentUserService.SmtpCredentials creds = currentUserService.getDecryptedSmtpCredentials(userId);
+        // Validate credentials before spawning async thread
+        userMailSenderFactory.createGmailSender(creds.sendingEmail(), creds.gmailAppPassword());
 
         Boolean alreadyActive = activeCampaigns.putIfAbsent(campaignId, Boolean.TRUE);
         if (alreadyActive != null) {
@@ -715,7 +613,7 @@ public class EmailService {
         job.total = request.getRecipients().size();
         sendJobs.put(campaignId, job);
 
-        Thread worker = new Thread(() -> executeCampaignSend(campaign.getId(), request, job));
+        Thread worker = new Thread(() -> executeCampaignSend(campaign.getId(), userId, creds, request, job));
         worker.setName("campaign-send-" + campaignId);
         worker.setDaemon(true);
         worker.start();
@@ -728,6 +626,8 @@ public class EmailService {
     }
 
     public Map<String, Object> getSendJobStatus(Long campaignId) {
+        Long userId = currentUserService.getCurrentUserId();
+        getOwnedCampaign(campaignId, userId);
         SendJob job = sendJobs.get(campaignId);
         Map<String, Object> status = new HashMap<>();
         if (job == null) {
@@ -765,6 +665,7 @@ public class EmailService {
             throw new IllegalArgumentException("Both startDate and endDate are required for date filtering.");
         }
 
+        Long userId = currentUserService.getCurrentUserId();
         long successful;
         long failed;
         if (startDate != null) {
@@ -773,14 +674,14 @@ public class EmailService {
             }
             LocalDateTime rangeStart = startDate.atStartOfDay();
             LocalDateTime rangeEnd = endDate.plusDays(1).atStartOfDay();
-            successful = emailLogRepository.countSentAtBetweenAndStatus(rangeStart, rangeEnd, "SENT");
-            failed = emailLogRepository.countSentAtBetweenAndStatus(rangeStart, rangeEnd, "FAILED");
+            successful = emailLogRepository.countSentAtBetweenAndStatusAndUserId(userId, rangeStart, rangeEnd, "SENT");
+            failed = emailLogRepository.countSentAtBetweenAndStatusAndUserId(userId, rangeStart, rangeEnd, "FAILED");
         } else {
-            successful = emailLogRepository.countByStatus("SENT");
-            failed = emailLogRepository.countByStatus("FAILED");
+            successful = emailLogRepository.countByUserIdAndStatus(userId, "SENT");
+            failed = emailLogRepository.countByUserIdAndStatus(userId, "FAILED");
         }
 
-        long pending = buyerRepository.countPendingContactable();
+        long pending = buyerRepository.countPendingContactableByUserId(userId);
 
         Map<String, Object> stats = new HashMap<>();
         stats.put("total", successful + failed);
@@ -792,7 +693,7 @@ public class EmailService {
             stats.put("endDate", endDate.toString());
         }
         stats.put("sent", successful);
-        stats.put("responses", responseRepository.countAllResponses());
+        stats.put("responses", responseRepository.countAllResponsesByUserId(userId));
         return stats;
     }
 
@@ -811,13 +712,14 @@ public class EmailService {
             throw new IllegalArgumentException("Start date must be on or before end date.");
         }
 
+        Long userId = currentUserService.getCurrentUserId();
         List<EmailLogRepository.StatusCountRow> rows;
         if (startDate != null) {
             LocalDateTime rangeStart = startDate.atStartOfDay();
             LocalDateTime rangeEnd = endDate.plusDays(1).atStartOfDay();
-            rows = emailLogRepository.countGroupedByStatusBetween(rangeStart, rangeEnd);
+            rows = emailLogRepository.countGroupedByStatusBetweenAndUserId(userId, rangeStart, rangeEnd);
         } else {
-            rows = emailLogRepository.countGroupedByStatus();
+            rows = emailLogRepository.countGroupedByStatusByUserId(userId);
         }
 
         Map<String, Long> countsByStatus = new LinkedHashMap<>();
@@ -864,19 +766,18 @@ public class EmailService {
         public SendJob(Long campaignId) { this.campaignId = campaignId; }
     }
 
-    private void executeCampaignSend(Long campaignId, SendCampaignRequest request, SendJob job) {
+    private void executeCampaignSend(Long campaignId, Long userId, CurrentUserService.SmtpCredentials creds,
+                                     SendCampaignRequest request, SendJob job) {
         BulkCampaignResponse summary = new BulkCampaignResponse();
 
         try {
-            Campaign campaign = campaignRepository.findById(campaignId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+            Campaign campaign = getOwnedCampaign(campaignId, userId);
             summary.setCampaignId(campaign.getId());
             summary.setCampaignName(campaign.getCampaignName());
 
-            String fromAddress = (mailFrom != null && !mailFrom.isBlank()) ? mailFrom : campaign.getSenderEmail();
-            if (fromAddress == null || fromAddress.isBlank()) {
-                throw new RuntimeException("Configuration error: mail.from property is not set and campaign has no sender email.");
-            }
+            JavaMailSender userMailSender = userMailSenderFactory.createGmailSender(
+                    creds.sendingEmail(), creds.gmailAppPassword());
+            String fromAddress = creds.sendingEmail();
 
             int sendingLimit = (campaign.getSendingLimit() != null && campaign.getSendingLimit() > 0)
                     ? campaign.getSendingLimit() : Integer.MAX_VALUE;
@@ -899,7 +800,7 @@ public class EmailService {
                     continue;
                 }
 
-                Buyer buyer = buyerRepository.findById(item.getBuyerId()).orElse(null);
+                Buyer buyer = buyerRepository.findByIdAndUserId(item.getBuyerId(), userId).orElse(null);
                 if (buyer == null) {
                     summary.setTotalSkipped(summary.getTotalSkipped() + 1);
                     summary.getResults().add(RecipientResult.of(item.getBuyerId(), null, item.getEmail(), "SKIPPED", "Buyer not found"));
@@ -922,7 +823,7 @@ public class EmailService {
                     summary.getResults().add(RecipientResult.of(buyer.getId(), buyer.getBuyerName(), email, "SKIPPED", "Duplicate email in recipient list"));
                     continue;
                 }
-                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatus(buyer.getId(), campaignId, "SENT")) {
+                if (emailLogRepository.existsByBuyerIdAndCampaignIdAndStatusAndUserId(buyer.getId(), campaignId, "SENT", userId)) {
                     summary.setTotalSkipped(summary.getTotalSkipped() + 1);
                     summary.getResults().add(RecipientResult.of(buyer.getId(), buyer.getBuyerName(), email, "SKIPPED",
                             "Already sent this campaign - duplicate prevention"));
@@ -945,7 +846,7 @@ public class EmailService {
 
             for (int i = 0; i < queue.size(); i++) {
                 SendCampaignRequest.Recipient item = queue.get(i);
-                Buyer buyer = buyerRepository.findById(item.getBuyerId()).orElse(null);
+                Buyer buyer = buyerRepository.findByIdAndUserId(item.getBuyerId(), userId).orElse(null);
                 if (buyer == null) {
                     continue;
                 }
@@ -958,20 +859,14 @@ public class EmailService {
                 String body = personalizeTextFull(campaign.getEmailBody(), buyer.getBuyerName(), buyer.getCompanyName(), productName, buyer.getCountry());
 
                 EmailLog emailLog = new EmailLog();
+                emailLog.setUserId(userId);
                 emailLog.setBuyerId(buyer.getId());
                 emailLog.setCampaignId(campaign.getId());
                 emailLog.setEmail(item.getEmail());
                 emailLog.setSubject(subject);
 
                 try {
-                    if (smtpUsername != null && !smtpUsername.isBlank()
-                            && fromAddress != null && !fromAddress.equalsIgnoreCase(smtpUsername)) {
-                        logger.warn("[Campaign {}] Frontend send: sender '{}' does not match authenticated Gmail '{}'. Overriding.",
-                                campaignId, fromAddress, smtpUsername);
-                        fromAddress = smtpUsername;
-                    }
-
-                    MimeMessage sentMessage = sendMimeWithAttachment(fromAddress, item.getEmail(), subject, body, campaign);
+                    MimeMessage sentMessage = sendMimeWithAttachment(userMailSender, fromAddress, item.getEmail(), subject, body, campaign);
 
                     emailLog.setStatus("SENT");
                     emailLog.setSentAt(LocalDateTime.now());
@@ -1039,17 +934,10 @@ public class EmailService {
         }
     }
 
-    private MimeMessage sendMimeWithAttachment(String fromAddress, String toEmail, String subject, String body, Campaign campaign)
+    private MimeMessage sendMimeWithAttachment(JavaMailSender userMailSender, String fromAddress,
+                                               String toEmail, String subject, String body, Campaign campaign)
             throws MessagingException {
-        if (smtpUsername != null && !smtpUsername.isBlank()
-                && fromAddress != null && !fromAddress.equalsIgnoreCase(smtpUsername)) {
-            logger.warn("Sender email '{}' does not match authenticated Gmail account '{}'. "
-                    + "Gmail may reject this email. Overriding sender to '{}'.",
-                    fromAddress, smtpUsername, smtpUsername);
-            fromAddress = smtpUsername;
-        }
-
-        MimeMessage message = mailSender.createMimeMessage();
+        MimeMessage message = userMailSender.createMimeMessage();
         MimeMessageHelper helper = new MimeMessageHelper(message, true);
         helper.setFrom(fromAddress);
         helper.setTo(toEmail);
@@ -1069,8 +957,26 @@ public class EmailService {
             }
         }
 
-        mailSender.send(message);
+        userMailSender.send(message);
         return message;
+    }
+
+    private Campaign getOwnedCampaign(Long campaignId, Long userId) {
+        Campaign campaign = campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new ResourceNotFoundException("Campaign not found with id: " + campaignId));
+        if (!userId.equals(campaign.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to access this campaign");
+        }
+        return campaign;
+    }
+
+    private Buyer getOwnedBuyer(Long buyerId, Long userId) {
+        Buyer buyer = buyerRepository.findById(buyerId)
+                .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + buyerId));
+        if (!userId.equals(buyer.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to access this buyer");
+        }
+        return buyer;
     }
 
     private String readMessageId(MimeMessage message) {

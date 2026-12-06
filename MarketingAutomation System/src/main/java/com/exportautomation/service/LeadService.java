@@ -5,10 +5,15 @@ import com.exportautomation.entity.Buyer;
 import com.exportautomation.entity.CampaignResponse;
 import com.exportautomation.entity.EmailLog;
 import com.exportautomation.entity.Lead;
+import com.exportautomation.entity.User;
+import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.BuyerRepository;
 import com.exportautomation.repository.CampaignResponseRepository;
 import com.exportautomation.repository.EmailLogRepository;
 import com.exportautomation.repository.LeadRepository;
+import com.exportautomation.repository.UserRepository;
+import com.exportautomation.security.AesGcmEncryptionService;
+import com.exportautomation.security.CurrentUserService;
 import jakarta.mail.*;
 import jakarta.mail.internet.MimeMultipart;
 import org.slf4j.Logger;
@@ -16,6 +21,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -43,17 +49,20 @@ public class LeadService {
     @Autowired
     private BuyerRepository buyerRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private AesGcmEncryptionService encryptionService;
+
     @Value("${mail.imap.host:}")
     private String imapHost;
 
     @Value("${mail.imap.port:993}")
     private int imapPort;
-
-    @Value("${mail.imap.username:}")
-    private String imapUsername;
-
-    @Value("${mail.imap.password:}")
-    private String imapPassword;
 
     @Value("${mail.imap.enabled:false}")
     private boolean imapEnabled;
@@ -61,11 +70,13 @@ public class LeadService {
     // ── Lead CRUD ──────────────────────────────────────────────────────
 
     public List<Lead> getAllLeads() {
-        return leadRepository.findAllByOrderByCreatedAtDesc();
+        return leadRepository.findByUserIdOrderByCreatedAtDesc(currentUserService.getCurrentUserId());
     }
 
     public Lead addLead(LeadRequest request) {
+        Long userId = currentUserService.getCurrentUserId();
         Lead lead = new Lead();
+        lead.setUserId(userId);
         lead.setBuyerName(request.getBuyerName());
         lead.setCompanyName(request.getCompanyName());
         lead.setEmail(request.getEmail());
@@ -75,8 +86,12 @@ public class LeadService {
     }
 
     public Lead updateLead(Long id, LeadRequest request) {
+        Long userId = currentUserService.getCurrentUserId();
         Lead lead = leadRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Lead not found with id: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Lead not found with id: " + id));
+        if (!userId.equals(lead.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to update this lead");
+        }
         if (request.getBuyerName() != null) lead.setBuyerName(request.getBuyerName());
         if (request.getCompanyName() != null) lead.setCompanyName(request.getCompanyName());
         if (request.getEmail() != null) lead.setEmail(request.getEmail());
@@ -86,18 +101,31 @@ public class LeadService {
     }
 
     public void deleteLead(Long id) {
+        Long userId = currentUserService.getCurrentUserId();
+        Lead lead = leadRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Lead not found with id: " + id));
+        if (!userId.equals(lead.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to delete this lead");
+        }
         leadRepository.deleteById(id);
     }
 
     // ── Response CRUD ──────────────────────────────────────────────────
 
     public List<CampaignResponse> getAllResponses() {
-        return responseRepository.findAllByOrderByResponseDateDesc();
+        return responseRepository.findByUserIdOrderByResponseDateDesc(currentUserService.getCurrentUserId());
     }
 
     public CampaignResponse addResponse(CampaignResponse response) {
+        Long userId = currentUserService.getCurrentUserId();
+        response.setUserId(userId);
+        return saveResponseIfUnique(userId, response);
+    }
+
+    private CampaignResponse saveResponseIfUnique(Long userId, CampaignResponse response) {
+        response.setUserId(userId);
         if (response.getMessageId() != null && !response.getMessageId().isBlank()
-                && responseRepository.existsByMessageId(response.getMessageId())) {
+                && responseRepository.existsByUserIdAndMessageId(userId, response.getMessageId())) {
             logger.info("Duplicate response skipped by Message-ID: {}", response.getMessageId());
             return null;
         }
@@ -106,8 +134,8 @@ public class LeadService {
             LocalDateTime start = response.getResponseDate().minusMinutes(1);
             LocalDateTime end = response.getResponseDate().plusMinutes(1);
             boolean dup = responseRepository
-                    .existsByBuyerIdAndCampaignIdAndEmailAndResponseDateBetween(
-                            response.getBuyerId(), response.getCampaignId(),
+                    .existsByUserIdAndBuyerIdAndCampaignIdAndEmailAndResponseDateBetween(
+                            userId, response.getBuyerId(), response.getCampaignId(),
                             response.getEmail(), start, end);
             if (dup) {
                 logger.info("Duplicate response skipped: buyerId={} campaignId={} date={}",
@@ -121,13 +149,14 @@ public class LeadService {
     // ── Stats ──────────────────────────────────────────────────────────
 
     public Map<String, Object> getLeadsAndResponsesStats() {
+        Long userId = currentUserService.getCurrentUserId();
         Map<String, Object> stats = new HashMap<>();
-        long responseCount = responseRepository.countAllResponses();
-        long leadCount = leadRepository.countAllLeads();
-        long totalEmailsSent = emailLogRepository.countByStatus("SENT");
+        long responseCount = responseRepository.countAllResponsesByUserId(userId);
+        long leadCount = leadRepository.countAllLeadsByUserId(userId);
+        long totalEmailsSent = emailLogRepository.countByUserIdAndStatus(userId, "SENT");
         // Exclude AUTO_REPLY (out-of-office, bounces) from the response rate so it
         // reflects genuine buyer replies only.
-        long genuineResponses = responseRepository.countGenuineResponses();
+        long genuineResponses = responseRepository.countGenuineResponsesByUserId(userId);
         double responseRate = totalEmailsSent > 0 ? Math.round((genuineResponses * 100.0) / totalEmailsSent) : 0;
         stats.put("responses", responseCount);
         stats.put("leads", leadCount);
@@ -142,14 +171,21 @@ public class LeadService {
         if (!imapEnabled || imapHost == null || imapHost.isBlank()) {
             return;
         }
-        logger.info("Starting automatic reply detection via IMAP...");
-        try {
-            int detected = checkForReplies();
-            if (detected > 0) {
-                logger.info("Auto reply detection found {} new response(s)", detected);
+        logger.info("Starting per-user automatic reply detection via IMAP...");
+        for (User user : userRepository.findByEnabledTrue()) {
+            try {
+                if (user.getSendingEmail() == null || user.getSendingEmail().isBlank()
+                        || user.getGmailAppPasswordEncrypted() == null || user.getGmailAppPasswordEncrypted().isBlank()) {
+                    continue;
+                }
+                String password = encryptionService.decrypt(user.getGmailAppPasswordEncrypted());
+                int detected = checkForRepliesForUser(user.getId(), user.getSendingEmail(), password);
+                if (detected > 0) {
+                    logger.info("Auto reply detection found {} new response(s) for userId={}", detected, user.getId());
+                }
+            } catch (Exception e) {
+                logger.error("Error during auto reply detection for userId={}: {}", user.getId(), e.getMessage());
             }
-        } catch (Exception e) {
-            logger.error("Error during auto reply detection: {}", e.getMessage(), e);
         }
     }
 
@@ -158,9 +194,18 @@ public class LeadService {
             logger.info("IMAP reply detection is not configured. Set mail.imap.enabled=true and mail.imap.host to enable.");
             return 0;
         }
-        if (imapUsername == null || imapUsername.isBlank()
-                || imapPassword == null || imapPassword.isBlank()) {
-            logger.warn("IMAP credentials are not configured. Set MAIL_IMAP_USERNAME and MAIL_IMAP_PASSWORD environment variables.");
+        Long userId = currentUserService.getCurrentUserId();
+        CurrentUserService.SmtpCredentials creds = currentUserService.getDecryptedSmtpCredentials(userId);
+        return checkForRepliesForUser(userId, creds.sendingEmail(), creds.gmailAppPassword());
+    }
+
+    private int checkForRepliesForUser(Long userId, String userImapUsername, String userImapPassword) {
+        if (!imapEnabled || imapHost == null || imapHost.isBlank()) {
+            return 0;
+        }
+        if (userImapUsername == null || userImapUsername.isBlank()
+                || userImapPassword == null || userImapPassword.isBlank()) {
+            logger.warn("IMAP credentials are not configured for userId={}.", userId);
             return 0;
         }
 
@@ -179,15 +224,13 @@ public class LeadService {
 
             Session session = Session.getInstance(props);
             store = session.getStore("imaps");
-            store.connect(imapHost, imapPort, imapUsername, imapPassword);
+            store.connect(imapHost, imapPort, userImapUsername, userImapPassword);
 
             inbox = store.getFolder("INBOX");
             inbox.open(Folder.READ_ONLY);
 
-            // All campaign emails we have sent (buyer-linked, SENT status)
-            List<EmailLog> sentEmails = emailLogRepository.findAll().stream()
-                    .filter(e -> "SENT".equals(e.getStatus()) && e.getBuyerId() != null)
-                    .toList();
+            // Only campaign emails belonging to THIS user (buyer-linked, SENT status)
+            List<EmailLog> sentEmails = emailLogRepository.findSentBuyerLogsByUserId(userId);
 
             // Index sent emails by buyer email (lowercased) for sender-email matching
             Map<String, List<EmailLog>> sentByBuyerEmail = new HashMap<>();
@@ -211,7 +254,7 @@ public class LeadService {
             Set<String> seenReplyMessageIds = new HashSet<>();
 
             Message[] messages = inbox.getMessages();
-            logger.info("Scanning {} message(s) in INBOX for campaign replies", messages.length);
+            logger.info("Scanning {} message(s) in INBOX for userId={} campaign replies", messages.length, userId);
 
             for (Message message : messages) {
                 try {
@@ -221,7 +264,7 @@ public class LeadService {
                         String normReplyId = normalizeMessageId(replyMessageId);
                         if (!seenReplyMessageIds.add(normReplyId)) continue;
                         // Already recorded previously
-                        if (responseRepository.existsByMessageId(normReplyId)) continue;
+                        if (responseRepository.existsByUserIdAndMessageId(userId, normReplyId)) continue;
                     }
 
                     Address[] fromAddresses = message.getFrom();
@@ -250,9 +293,10 @@ public class LeadService {
 
                     if (matchedLog == null) continue;
 
-                    Buyer buyer = buyerRepository.findById(matchedLog.getBuyerId()).orElse(null);
+                    Buyer buyer = buyerRepository.findByIdAndUserId(matchedLog.getBuyerId(), userId).orElse(null);
 
                     CampaignResponse response = new CampaignResponse();
+                    response.setUserId(userId);
                     response.setBuyerId(matchedLog.getBuyerId());
                     response.setCampaignId(matchedLog.getCampaignId());
                     response.setEmail(fromEmail);
@@ -264,11 +308,11 @@ public class LeadService {
                     response.setBodyPreview(extractTextPreview(message));
                     response.setResponseDate(responseDate);
 
-                    CampaignResponse saved = addResponse(response);
+                    CampaignResponse saved = saveResponseIfUnique(userId, response);
                     if (saved != null) {
                         detected++;
-                        logger.info("Recorded campaign response: buyerId={} campaignId={} from={} type={}",
-                                matchedLog.getBuyerId(), matchedLog.getCampaignId(), fromEmail, saved.getResponseType());
+                        logger.info("Recorded campaign response: userId={} buyerId={} campaignId={} from={} type={}",
+                                userId, matchedLog.getBuyerId(), matchedLog.getCampaignId(), fromEmail, saved.getResponseType());
                     }
                 } catch (Exception e) {
                     logger.warn("Error processing message for reply detection: {}", e.getMessage());
@@ -276,7 +320,7 @@ public class LeadService {
             }
 
         } catch (Exception e) {
-            logger.error("IMAP reply detection failed: {}", e.getMessage(), e);
+            logger.error("IMAP reply detection failed for userId={}: {}", userId, e.getMessage());
         } finally {
             try { if (inbox != null && inbox.isOpen()) inbox.close(false); } catch (Exception ignored) {}
             try { if (store != null) store.close(); } catch (Exception ignored) {}

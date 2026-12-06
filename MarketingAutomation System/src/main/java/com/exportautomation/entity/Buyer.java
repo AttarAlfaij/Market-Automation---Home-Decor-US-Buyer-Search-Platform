@@ -1,15 +1,22 @@
 package com.exportautomation.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "buyers")
+@Table(name = "buyers", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_buyers_user_email", columnNames = {"user_id", "email"})
+})
 public class Buyer {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    @JsonIgnore
+    @Column(name = "user_id", nullable = false)
+    private Long userId;
 
     @Column(name = "buyer_name")
     private String buyerName;
@@ -17,7 +24,7 @@ public class Buyer {
     @Column(name = "company_name")
     private String companyName;
 
-    @Column(name = "email", unique = true)
+    @Column(name = "email")
     private String email;
 
     @Column(name = "website")
@@ -77,6 +84,9 @@ public class Buyer {
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+
+    public Long getUserId() { return userId; }
+    public void setUserId(Long userId) { this.userId = userId; }
 
     public String getBuyerName() { return buyerName; }
     public void setBuyerName(String buyerName) { this.buyerName = buyerName; }

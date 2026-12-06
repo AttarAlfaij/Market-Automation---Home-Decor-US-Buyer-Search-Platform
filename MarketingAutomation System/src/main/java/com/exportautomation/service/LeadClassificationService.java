@@ -6,11 +6,13 @@ import com.exportautomation.dto.ClassifyBuyerResponse;
 import com.exportautomation.entity.Buyer;
 import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.BuyerRepository;
+import com.exportautomation.security.CurrentUserService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
@@ -38,11 +40,18 @@ public class LeadClassificationService {
     @Autowired
     private BuyerRepository buyerRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ClassifyBuyerResponse classifyBuyer(Long buyerId) {
+        Long userId = currentUserService.getCurrentUserId();
         Buyer buyer = buyerRepository.findById(buyerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Buyer not found with id: " + buyerId));
+        if (!userId.equals(buyer.getUserId())) {
+            throw new AccessDeniedException("You do not have permission to classify this buyer");
+        }
 
         String prompt = buildClassificationPrompt(buyer);
         String aiResponse = geminiService.generateContent(prompt);
@@ -62,7 +71,8 @@ public class LeadClassificationService {
     }
 
     public BatchClassifyResponse classifyAllUnclassified() {
-        List<Buyer> unclassifiedBuyers = buyerRepository.findByClassificationIsNull();
+        Long userId = currentUserService.getCurrentUserId();
+        List<Buyer> unclassifiedBuyers = buyerRepository.findByUserIdAndClassificationIsNull(userId);
 
         BatchClassifyResponse summary = new BatchClassifyResponse();
         summary.setTotal(unclassifiedBuyers.size());

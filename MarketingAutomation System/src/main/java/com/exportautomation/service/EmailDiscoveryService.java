@@ -4,6 +4,7 @@ import com.exportautomation.dto.EmailDiscoveryResult;
 import com.exportautomation.entity.Buyer;
 import com.exportautomation.exception.ResourceNotFoundException;
 import com.exportautomation.repository.BuyerRepository;
+import com.exportautomation.security.CurrentUserService;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -11,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -245,6 +247,9 @@ public class EmailDiscoveryService {
 
     @Autowired
     private BuyerRepository buyerRepository;
+
+    @Autowired
+    private CurrentUserService currentUserService;
 
     public String findEmailForWebsite(String website) {
         return discoverEmail(website, null);
@@ -867,10 +872,16 @@ public class EmailDiscoveryService {
      * never removes the buyer.
      */
     public EmailDiscoveryResult discoverEmails(List<Long> buyerIds) {
+        Long userId = currentUserService.getCurrentUserId();
         List<Buyer> buyers = buyerRepository.findAllById(buyerIds);
 
         if (buyers.isEmpty()) {
             throw new ResourceNotFoundException("No buyers found with the provided IDs");
+        }
+        for (Buyer b : buyers) {
+            if (!userId.equals(b.getUserId())) {
+                throw new AccessDeniedException("You do not have permission to access one or more requested buyers");
+            }
         }
 
         Set<String> allEmails = Collections.synchronizedSet(new LinkedHashSet<>());

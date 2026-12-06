@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -13,13 +14,25 @@ import java.util.Set;
 @Repository
 public interface BuyerRepository extends JpaRepository<Buyer, Long> {
 
+    List<Buyer> findByUserId(Long userId);
+
+    Optional<Buyer> findByIdAndUserId(Long id, Long userId);
+
+    List<Buyer> findAllByIdInAndUserId(Collection<Long> ids, Long userId);
+
     Optional<Buyer> findByEmailIgnoreCase(String email);
+
+    Optional<Buyer> findByEmailIgnoreCaseAndUserId(String email, Long userId);
 
     boolean existsByEmailIgnoreCase(String email);
 
+    boolean existsByEmailIgnoreCaseAndUserId(String email, Long userId);
+
     boolean existsByEmailIgnoreCaseAndIdNot(String email, Long id);
 
-    @Query("SELECT b FROM Buyer b WHERE " +
+    boolean existsByEmailIgnoreCaseAndIdNotAndUserId(String email, Long id, Long userId);
+
+    @Query("SELECT b FROM Buyer b WHERE b.userId = :userId AND (" +
             "LOWER(b.buyerName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
             "LOWER(b.companyName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
             "LOWER(b.email) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
@@ -29,34 +42,32 @@ public interface BuyerRepository extends JpaRepository<Buyer, Long> {
             "LOWER(b.location) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
             "LOWER(b.productName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
             "LOWER(b.sourcePlatform) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
-            "LOWER(b.businessType) LIKE LOWER(CONCAT('%', :keyword, '%'))")
-    List<Buyer> searchByKeyword(@Param("keyword") String keyword);
+            "LOWER(b.businessType) LIKE LOWER(CONCAT('%', :keyword, '%')))")
+    List<Buyer> searchByKeywordAndUserId(@Param("userId") Long userId, @Param("keyword") String keyword);
 
-    List<Buyer> findByCountryIgnoreCase(String country);
+    List<Buyer> findByUserIdAndCountryIgnoreCase(Long userId, String country);
 
-    List<Buyer> findByClassificationIgnoreCase(String classification);
+    List<Buyer> findByUserIdAndClassificationIgnoreCase(Long userId, String classification);
 
-    List<Buyer> findByEmailStatusIgnoreCase(String emailStatus);
+    List<Buyer> findByUserIdAndEmailStatusIgnoreCase(Long userId, String emailStatus);
 
-    List<Buyer> findBySourcePlatformIgnoreCase(String sourcePlatform);
+    List<Buyer> findByUserIdAndSourcePlatformIgnoreCase(Long userId, String sourcePlatform);
 
-    List<Buyer> findByBusinessTypeIgnoreCase(String businessType);
+    List<Buyer> findByUserIdAndBusinessTypeIgnoreCase(Long userId, String businessType);
 
-    List<Buyer> findByProductNameIgnoreCase(String productName);
+    List<Buyer> findByUserIdAndProductNameIgnoreCase(Long userId, String productName);
 
-    List<Buyer> findByClassificationIsNull();
+    List<Buyer> findByUserIdAndClassificationIsNull(Long userId);
 
-    boolean existsByWebsiteIgnoreCase(String website);
+    @Query("SELECT b.website FROM Buyer b WHERE b.userId = :userId AND b.website IS NOT NULL")
+    Set<String> findWebsiteValuesByUserId(@Param("userId") Long userId);
 
-    @Query("SELECT b.website FROM Buyer b WHERE b.website IS NOT NULL")
-    Set<String> findAllWebsiteValues();
+    @Query("SELECT b.email FROM Buyer b WHERE b.userId = :userId AND b.email IS NOT NULL")
+    Set<String> findEmailValuesByUserId(@Param("userId") Long userId);
 
-    @Query("SELECT b.email FROM Buyer b WHERE b.email IS NOT NULL")
-    Set<String> findAllEmailValues();
+    @Query("SELECT b.website FROM Buyer b WHERE b.userId = :userId AND (b.website LIKE '%linkedin.com%' OR b.website LIKE '%facebook.com%')")
+    Set<String> findSocialWebsiteValuesByUserId(@Param("userId") Long userId);
 
-    @Query("SELECT b.website FROM Buyer b WHERE b.website LIKE '%linkedin.com%' OR b.website LIKE '%facebook.com%'")
-    Set<String> findSocialWebsiteValues();
-
-    @Query("SELECT COUNT(b) FROM Buyer b WHERE b.email IS NOT NULL AND (b.emailStatus IS NULL OR b.emailStatus <> 'CONTACTED')")
-    long countPendingContactable();
+    @Query("SELECT COUNT(b) FROM Buyer b WHERE b.userId = :userId AND b.email IS NOT NULL AND (b.emailStatus IS NULL OR b.emailStatus <> 'CONTACTED')")
+    long countPendingContactableByUserId(@Param("userId") Long userId);
 }

@@ -5,6 +5,7 @@ import com.exportautomation.dto.BuyerSearchRequest;
 import com.exportautomation.dto.BuyerSearchResult;
 import com.exportautomation.entity.Buyer;
 import com.exportautomation.repository.BuyerRepository;
+import com.exportautomation.security.CurrentUserService;
 import com.exportautomation.service.FirecrawlBuyerSearchService;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -36,27 +37,31 @@ public class BuyerSearchController {
     @Autowired
     private BuyerRepository buyerRepository;
 
+    @Autowired
+    private CurrentUserService currentUserService;
+
     @PostMapping("/search-usa")
     public ResponseEntity<ApiResponse> searchUsaBuyers(@Valid @RequestBody BuyerSearchRequest request) {
-        logger.info("Search request: productName='{}', limit={}, state='{}', city='{}', country='{}'",
-                request.getProductName(), request.getResultLimit(),
+        Long userId = currentUserService.getCurrentUserId();
+        logger.info("Search request: userId={}, productName='{}', limit={}, state='{}', city='{}', country='{}'",
+                userId, request.getProductName(), request.getResultLimit(),
                 request.getState(), request.getCity(), request.getCountry());
 
         List<BuyerSearchResult> searchResults = firecrawlBuyerSearchService.searchBuyers(
                 request.getProductName(), request.getResultLimit(),
                 request.getState(), request.getCity(), request.getCountry());
 
-        // Snapshot the websites/emails already stored so a buyer that is already
-        // in the database is NEITHER saved NOR returned as a search result.
+        // Snapshot the websites/emails already stored for THIS user so a buyer that is already
+        // in the user's database is NEITHER saved NOR returned as a search result.
         Set<String> knownWebsites = new HashSet<>();
-        for (String website : buyerRepository.findAllWebsiteValues()) {
+        for (String website : buyerRepository.findWebsiteValuesByUserId(userId)) {
             String dedupKey = dedupKey(website);
             if (dedupKey != null) {
                 knownWebsites.add(dedupKey);
             }
         }
         Set<String> knownEmails = new HashSet<>();
-        for (String email : buyerRepository.findAllEmailValues()) {
+        for (String email : buyerRepository.findEmailValuesByUserId(userId)) {
             if (email != null && !email.isBlank()) {
                 knownEmails.add(email.trim().toLowerCase(Locale.ROOT));
             }
@@ -84,7 +89,7 @@ public class BuyerSearchController {
                 normalizedEmail = result.getEmail().trim().toLowerCase(Locale.ROOT);
             }
             if (normalizedEmail != null && knownEmails.contains(normalizedEmail)) {
-                Optional<Buyer> existing = buyerRepository.findByEmailIgnoreCase(normalizedEmail);
+                Optional<Buyer> existing = buyerRepository.findByEmailIgnoreCaseAndUserId(normalizedEmail, userId);
                 totalSkippedDuplicateEmail++;
                 logger.info("DUPLICATE EMAIL | buyer='{}' | email={} | existing record={} (id={})"
                                 + " | website={} - no INSERT attempted",
@@ -96,6 +101,7 @@ public class BuyerSearchController {
             }
 
             Buyer buyer = new Buyer();
+            buyer.setUserId(userId);
             buyer.setCompanyName(result.getCompanyName());
             buyer.setBuyerName(result.getBuyerName() != null ? result.getBuyerName() : result.getCompanyName());
             buyer.setWebsite(result.getWebsite());

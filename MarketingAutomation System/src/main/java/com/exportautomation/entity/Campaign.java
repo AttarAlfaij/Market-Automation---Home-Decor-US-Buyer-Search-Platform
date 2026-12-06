@@ -1,5 +1,6 @@
 package com.exportautomation.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
@@ -13,6 +14,10 @@ public class Campaign {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    @JsonIgnore
+    @Column(name = "user_id", nullable = false)
+    private Long userId;
 
     @NotBlank(message = "Campaign name is required")
     @Column(name = "campaign_name")
@@ -89,6 +94,9 @@ public class Campaign {
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+
+    public Long getUserId() { return userId; }
+    public void setUserId(Long userId) { this.userId = userId; }
 
     public String getCampaignName() { return campaignName; }
     public void setCampaignName(String campaignName) { this.campaignName = campaignName; }
